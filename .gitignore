@@ -1,0 +1,59 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# --- Tests / coverage ---
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+
+# --- Virtualenvs ---
+.venv/
+venv/
+env/
+ENV/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Project-specific ---
+# Local scratch / notes
+.scratch/
+
+# Demo writes JSONL audit logs to the OS temp dir, but if anyone runs the demo
+# with logs landing in-tree, don't commit them.
+scenario*.jsonl
+*.log
+
+# Grant prep material — private by default. The NGI TALER draft contains
+# personal/contact placeholders and strategic framing not intended for public
+# release. Un-ignore (`!docs/grant/`) if you want it published.
+docs/grant/
