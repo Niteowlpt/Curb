@@ -1,0 +1,10 @@
+{
+  "name": "curb-openpayments-live",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Live Open Payments helper for the Curb spend-firewall demo (Interledger test network). Node drives the Open Payments/GNAP wire protocol; Curb (Python) makes the in-path ALLOW/DENY decision and owns the tamper-evident audit. Curb never holds funds.",
+  "dependencies": {
+    "@interledger/open-payments": "^7.4.0"
+  }
+}

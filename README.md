@@ -18,8 +18,8 @@ neutrally.
   lacks).
 - **Audits** every decision in a hash-chained, signed log exportable as a
   dispute-evidence bundle and an AI Act Art 26/86 record.
-- **Rail-neutral**: x402, GNU Taler, AP2-card via per-rail adapters over one
-  normalized `PaymentIntent`.
+- **Rail-neutral**: x402, Open Payments (Interledger), GNU Taler, AP2-card via
+  per-rail adapters over one normalized `PaymentIntent`.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for the full specification.
 

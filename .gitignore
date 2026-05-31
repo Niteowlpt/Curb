@@ -44,6 +44,9 @@ ENV/
 Thumbs.db
 desktop.ini
 
+# --- Node (live Open Payments example) ---
+node_modules/
+
 # --- Project-specific ---
 # Local scratch / notes
 .scratch/

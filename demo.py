@@ -51,7 +51,12 @@ from curb.models import (
     utcnow,
 )
 from curb.pdp import PolicyDecisionPoint
-from curb.rails import MockFacilitator, build_intent_from_challenge
+from curb.rails import (
+    MockFacilitator,
+    OpenPaymentsSettler,
+    build_intent_from_challenge,
+    build_intent_from_quote,
+)
 from curb.store import MandateStore
 from curb.verifier import Verifier
 
@@ -118,11 +123,16 @@ def build_stack(log_path: str, facilitator: MockFacilitator) -> DemoStack:
 
 
 def issue_mandate(store: MandateStore, *, per_tx: str, total: str,
-                  counterparties: list[str], currency: str = "USDC") -> Mandate:
+                  counterparties: list[str], currency: str = "USDC",
+                  rails: list[str] | None = None) -> Mandate:
     """Issue an ACTIVE mandate: per-tx ceiling + cumulative TOTAL budget,
-    restricted to an allow-list of counterparties, on the x402 rail."""
+    restricted to an allow-list of counterparties.
+
+    `rails` defaults to `["x402"]` (backward-compatible); pass e.g.
+    `["x402", "open_payments"]` to authorise a multi-rail mandate."""
+    rails = list(rails) if rails is not None else ["x402"]
     scope = Scope(
-        rails=["x402"],
+        rails=rails,
         per_tx_max=Money.parse(per_tx, currency),
         budgets=[BudgetCap(window=Window.TOTAL, cap=Money.parse(total, currency))],
         counterparties=CounterpartyRule(mode="allow", ids=list(counterparties)),
@@ -179,6 +189,43 @@ def make_intent(
     )
     return build_intent_from_challenge(
         challenge,
+        mandate_id=mandate.mandate_id,
+        agent_id=mandate.subject_agent_id,
+        principal_id=mandate.principal_id,
+        run_id=run_id,
+    )
+
+
+def op_quote(value: str, asset_code: str, receiver: str, *, asset_scale: int) -> dict:
+    """A mock Open Payments quote, as a sender resource server would emit.
+
+    Amounts are already minor units (string `value` + `assetScale`)."""
+    amount = {"value": value, "assetCode": asset_code, "assetScale": asset_scale}
+    return {
+        "id": "https://sender-ase.example/quotes/demo",
+        "walletAddress": "https://sender-ase.example/agent_shopper",
+        "receiver": receiver,
+        "debitAmount": amount,    # what leaves the SENDER — Curb governs this
+        "receiveAmount": amount,
+    }
+
+
+def make_op_intent(
+    mandate: Mandate,
+    value: str,
+    receiver: str,
+    *,
+    run_id: str,
+    asset_code: str = "USDC",
+    asset_scale: int = 6,
+) -> PaymentIntent:
+    """Build a PaymentIntent from a mock Open Payments quote, bound to `mandate`.
+
+    Same firewall-facing object as the x402 path — the rail difference lives only
+    in this adapter (build_intent_from_quote)."""
+    quote = op_quote(value, asset_code, receiver, asset_scale=asset_scale)
+    return build_intent_from_quote(
+        quote,
         mandate_id=mandate.mandate_id,
         agent_id=mandate.subject_agent_id,
         principal_id=mandate.principal_id,
@@ -297,6 +344,49 @@ def scenario_3_retry_storm(log_path: str) -> None:
           f"{c('DENIED', RED)} (audit states: {states.count('failed')}x failed, {states.count('refused')}x refused).")
 
 
+def scenario_4_rail_neutral(log_path: str) -> None:
+    header("SCENARIO 4 - rail-neutral  ->  one mandate, one engine, TWO rails share a budget")
+    # ONE wired stack (ledger + store + pdp + audit). We drive an x402 spend
+    # through stack.ep and an Open Payments spend through a second enforcement
+    # point that shares the SAME pdp/audit — so both rails draw on one budget.
+    fac = MockFacilitator()                 # x402 settler
+    stack = build_stack(log_path, fac)
+    ep_op = EnforcementPoint(stack.pdp, OpenPaymentsSettler(), stack.audit)  # OFFLINE, no client
+
+    # A single mandate authorises BOTH rails against one cumulative budget.
+    m = issue_mandate(stack.store, per_tx="50.00", total="100.00",
+                      counterparties=["acme_search", "https://payee-ase.example/incoming-payments/xyz"],
+                      currency="USDC", rails=["x402", "open_payments"])
+
+    print(c("\n  Same mandate, same budget - first an x402 spend, then an "
+            "Open Payments spend:", DIM))
+
+    # x402: a 402 challenge maps to an intent (major-unit decimal "20.00").
+    x402_intent = make_intent(m, "20.00", "acme_search", run_id="run_demo4",
+                              display="Acme Search API",
+                              resource="https://api.acme.test/search")
+    r_x402 = show_pay(stack.ep, stack.ledger, m, x402_intent)
+
+    # Open Payments: a quote maps to an intent (minor units "26000000" = 26.00 USDC).
+    op_intent = make_op_intent(m, "26000000",
+                               "https://payee-ase.example/incoming-payments/xyz",
+                               run_id="run_demo4", asset_code="USDC", asset_scale=6)
+    r_op = show_pay(ep_op, stack.ledger, m, op_intent)
+
+    stack.audit.checkpoint()
+    consumed = stack.ledger.consumed(m.mandate_id, "USDC", Window.TOTAL)
+    print()
+    # 20.00 (x402) + 26.00 (open_payments) = 46.00 USDC drawn from the one budget.
+    assert r_x402["verdict"] == "ALLOW" and r_x402["settlement_ref"].startswith("x402_")
+    assert r_op["verdict"] == "ALLOW" and r_op["settlement_ref"].startswith("op_")
+    assert consumed == Money.parse("46.00", "USDC").minor
+    print(c("  RESULT:", BOLD),
+          f"rail-neutral - {c('ALLOW', GREEN)} on x402 (ref {c(r_x402['settlement_ref'], CYAN)}) "
+          f"and {c('ALLOW', GREEN)} on open_payments (ref {c(r_op['settlement_ref'], CYAN)}); "
+          f"the SAME mandate + SAME engine governed both rails, drawing "
+          f"{Money(currency='USDC', minor=consumed)} from one shared budget.")
+
+
 # --- verification -----------------------------------------------------------
 
 def verify_chain(log_path: str) -> None:
@@ -324,16 +414,19 @@ def verify_chain(log_path: str) -> None:
 
 def main() -> int:
     print(c("\n  CURB - spend firewall for AI-agent payments (offline MVP demo)", BOLD))
-    print(c("  reserve -> settle -> commit / release | tamper-evident audit | x402 (mock)", DIM))
+    print(c("  reserve -> settle -> commit / release | tamper-evident audit | "
+            "x402 + Open Payments (mock)", DIM))
 
     tmpdir = tempfile.mkdtemp(prefix="curb_demo_")
     log1 = os.path.join(tmpdir, "scenario1.jsonl")
     log2 = os.path.join(tmpdir, "scenario2.jsonl")
     log3 = os.path.join(tmpdir, "scenario3.jsonl")
+    log4 = os.path.join(tmpdir, "scenario4.jsonl")
 
     scenario_1_within_budget(log1)
     scenario_2_over_budget(log2)
     scenario_3_retry_storm(log3)
+    scenario_4_rail_neutral(log4)
     verify_chain(log3)
 
     header("DONE")

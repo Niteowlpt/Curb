@@ -14,8 +14,9 @@ tamper-evident **audit** trail + **verifier**, demonstrated by a 3-scenario demo
   pytest). Don't add heavy deps without asking team-lead.
 - **Zero infra**: storage is SQLite or in-process dicts. **No Redis, no Postgres,
   no Docker, no running servers.** The PDP is in-process (plain function calls).
-- **Mock x402**: no testnet, no real funds. A fake facilitator returns success/
-  failure deterministically.
+- **Mock rails**: no testnet, no real funds. A fake settler returns success/
+  failure deterministically. Two rails ship: mock **x402** and mock **Open
+  Payments** (Interledger).
 - Money is **integer minor units** (`curb.models.Money`). Never floats.
 
 ## Environment (decided 2026-05-27)
@@ -99,9 +100,24 @@ calls (use a lock / SQLite transaction). Expose a `ReservationResult`
 - `MockFacilitator.settle(intent) -> (ok: bool, settlement_ref: str|None)` —
   deterministic; configurable to force failure (for retry-storm/`release` tests).
 - `EnforcementPoint.pay(intent: PaymentIntent) -> dict` — calls `pdp.decide`; on
-  `ALLOW` calls the facilitator, then `pdp.commit` (ok) or `pdp.release` (fail);
-  on `DENY` returns refused. Always results in exactly one audit append.
+  `ALLOW` calls the facilitator/settler, then `pdp.commit` (ok) or `pdp.release`
+  (fail); on `DENY` returns refused. Always results in exactly one audit append.
 - Provide a helper to build a `PaymentIntent` from a raw (mock) x402 402 challenge.
+- **Open Payments (Interledger) rail** (`curb/rails/open_payments.py`):
+  - `build_intent_from_quote(quote, mandate_id, agent_id, principal_id, ...)
+    -> PaymentIntent` — maps an OP **quote** to an intent. Curb governs the
+    sender, so the amount comes from `debitAmount` (already minor units:
+    `value` + `assetScale`); built via `Money(currency, minor=int(value))`, NOT
+    `Money.parse`. An exactness guard requires `assetScale ==
+    CURRENCY_EXPONENT[currency]` (unknown currency / scale mismatch → ValueError).
+    `rail="open_payments"`; counterparty/resource = the `receiver` URL.
+  - `OpenPaymentsSettler.settle(intent) -> (ok, settlement_ref)` — duck-typed
+    like `MockFacilitator`. Offline (no client) returns a deterministic
+    `"op_<hash>"` ref; with an injected client it delegates to
+    `client.create_outgoing_payment(intent)` and returns the resource `id`
+    (outgoing-payment URL). Same `fail` / `fail_counterparties` /
+    `force_failure` / `clear_failure` surface. PROD: the client creates the
+    outgoing payment against an authorized GNAP grant; Curb holds no funds.
 
 ### backend-audit API
 

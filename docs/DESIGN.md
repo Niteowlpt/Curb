@@ -404,6 +404,13 @@ commit/release. None of them ever route funds *through* Curb.
 
 - **x402** — parse `402 Payment Required` + payment requirements; map asset/amount
   → intent; observe the facilitator's settlement response → `settlement_ref`.
+- **Open Payments (Interledger)** — map an Open Payments **quote** → intent
+  (governing the sender's `debitAmount`, already in minor units), then let the
+  Interledger `open-payments` client create the **outgoing payment** against an
+  authorized **GNAP grant**; the returned outgoing-payment resource id (URL) is
+  the `settlement_ref`. See §10a for how Curb composes *above* the GNAP grant
+  limits. The sender's account servicing entity moves funds; Curb never holds
+  them.
 - **GNU Taler** — bind to a Taler wallet under a Curb mandate (caps/expiry/
   allowlist), leveraging Taler's existing age-restriction/KYC inheritance and
   auditor hooks. *This adapter is what makes Curb eligible for NLnet's NGI TALER
@@ -412,6 +419,43 @@ commit/release. None of them ever route funds *through* Curb.
   identity; govern and audit; let the PSP settle.
 - **SEPA-CT (stub)** — illustrative adapter against a licensed PSP sandbox; shows
   the model spans fiat without Curb ever touching funds.
+
+### 10a. Open Payments / Interledger: composing *above* GNAP grant limits
+
+Open Payments already has an authorization layer: a sender obtains a **GNAP
+grant** from their account servicing entity's authorization server, and that
+grant caps a *single* payment relationship — one wallet, a per-grant debit limit,
+an interval. Curb does not replace it; it sits **above** it and adds exactly the
+governance the per-grant limit cannot express:
+
+- **In-path, fail-closed.** Curb decides *before* the `open-payments` client is
+  ever asked to create the outgoing payment. If the mandate is missing/revoked/
+  expired, the rail is out of scope, or the budget reservation can't be confirmed,
+  Curb returns DENY and the outgoing payment is never created — the GNAP grant
+  alone would have permitted it.
+- **Cross-rail, one budget.** A GNAP grant governs one Open Payments relationship
+  in isolation. Curb's mandate spans *all* rails (x402, Open Payments, …) against
+  one cumulative budget, so a spend on Open Payments and a spend on x402 draw down
+  the *same* cap. No per-grant limit can see the other rail.
+- **Revocable.** GNAP grants are valid until their own expiry; Curb mandates are
+  versioned and **revocable in-protocol**, so a principal can stop *all* future
+  spend across every grant immediately, without waiting for each grant's TTL.
+- **Counterparty-scoped + retry-storm aware.** Curb enforces counterparty allow/
+  deny (the `receiver` incoming-payment URL) and a per-(agent, counterparty)
+  retry-storm breaker across grants — limits a single grant's debit cap can't
+  encode.
+- **Two-phase reserve/commit/release.** Curb holds budget on reserve, commits only
+  on a confirmed outgoing-payment resource, and releases on failure — so a failed
+  or never-confirmed outgoing payment never silently burns budget under a retry
+  loop.
+- **Portable signed audit.** Every decision (incl. the outgoing-payment URL as
+  `settlement_ref`) lands in the same hash-chained, signed audit log and
+  dispute-evidence bundle — independent of the OP authorization server's own
+  records.
+
+Net: the OP authorization server enforces *per-grant* limits; Curb enforces the
+*cross-rail, revocable, counterparty-scoped, two-phase* policy on top, and Curb
+still never holds funds — the sender's ASE moves the money.
 
 ## 11. Threat model
 
